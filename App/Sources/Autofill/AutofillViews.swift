@@ -19,7 +19,7 @@ struct SuggestionView: View {
                             if await model.unlockWithBiometrics() { onUnlocked() } else { NSApp.activate(ignoringOtherApps: true) }
                         }
                     } label: {
-                        Label(model.biometricEnabled ? "Unlock with Touch ID" : "Open Swiftwarden to unlock", systemImage: model.biometricEnabled ? "touchid" : "lock")
+                        Label(model.touchIDUnlockAvailable ? "Unlock with Touch ID" : "Open Swiftwarden to unlock", systemImage: model.touchIDUnlockAvailable ? "touchid" : "lock")
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .buttonStyle(SuggestionButtonStyle())

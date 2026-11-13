@@ -304,9 +304,19 @@ extension AppModel {
         draft = x
     }
 
+    /// Every way to show or copy a secret goes through here: master password re-prompt for protected items,
+    /// then Touch ID if the user asked for it before showing or copying passwords.
     func withReprompt(_ c: Cipher, _ action: @escaping () -> Void) {
-        if !c.needsReprompt || repromptPassed.contains(c.id) { action(); return }
-        pendingReprompt = PendingReprompt(id: c.id, action: action)
+        if c.needsReprompt && !repromptPassed.contains(c.id) {
+            pendingReprompt = PendingReprompt(id: c.id, action: action)
+            return
+        }
+        guard secretAuthDue(Prefs.authBeforeReveal) else { action(); return }
+        Task { if await confirmSecretAccess(Prefs.authBeforeReveal, "show or copy a password") { action() } }
+    }
+
+    func needsConfirmation(_ c: Cipher) -> Bool {
+        (c.needsReprompt && !repromptPassed.contains(c.id)) || secretAuthDue(Prefs.authBeforeReveal)
     }
 }
 

@@ -10,7 +10,7 @@ struct LoginView: View {
     @Environment(AppModel.self) private var model
     @AppStorage(Prefs.lastServer) private var server = ServerChoice.us.rawValue
     @AppStorage("selfHostedURL") private var selfURL = ""
-    @State private var email = UserDefaults.standard.string(forKey: Prefs.lastEmail) ?? ""
+    @State private var email = Prefs.d.bool(forKey: Prefs.rememberEmail) ? (Prefs.d.string(forKey: Prefs.lastEmail) ?? "") : ""
     @State private var password = ""
     @State private var busy = false
     @State private var error: String?
@@ -288,23 +288,23 @@ struct UnlockView: View {
                     HStack { if busy { ProgressView().controlSize(.small) }; Text("Unlock") }.frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent).controlSize(.large).disabled(secret.isEmpty || busy)
-                if model.biometricEnabled {
+                if model.touchIDUnlockAvailable {
                     Button { bio() } label: { Label("Unlock with Touch ID", systemImage: "touchid").frame(maxWidth: .infinity) }.controlSize(.large)
                 }
-                if model.pinEnabled {
+                if model.pinEnabled, !model.masterPasswordDue {
                     Button(usePIN ? "Use master password" : "Use PIN") { usePIN.toggle(); secret = "" }.buttonStyle(.link)
                 }
             }
             .frame(width: 300)
-            if let n = model.unlockNotice { Text(n).foregroundStyle(.secondary).font(.callout).multilineTextAlignment(.center).frame(maxWidth: 340) }
+            if let n = model.unlockNotice ?? (model.masterPasswordDue ? model.masterPasswordNotice : nil) { Text(n).foregroundStyle(.secondary).font(.callout).multilineTextAlignment(.center).frame(maxWidth: 340) }
             if let error { Text(error).foregroundStyle(.red).font(.callout) }
             Button("Log out") { model.logout() }.buttonStyle(.link).padding(.top, 8)
         }
         .padding(40)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear {
-            usePIN = model.pinEnabled
-            if model.biometricEnabled { bio() }
+            usePIN = model.pinEnabled && !model.masterPasswordDue
+            if model.touchIDUnlockAvailable, Prefs.d.bool(forKey: Prefs.autoPromptBiometric) { bio() }
         }
     }
 

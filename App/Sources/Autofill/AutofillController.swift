@@ -29,12 +29,14 @@ final class AutofillController {
     private(set) var target: FillTarget?
     private var dismissed: AXUIElement?
     private var filling = false
+    private var agentFills = 0
     private var offerAfterFill: (cipherId: String, target: FillTarget)?
     private let offerPanel = FloatingPanel(canKey: false)
     private var offerHideTask: Task<Void, Never>?
     private let suggestions = FloatingPanel(canKey: false)
     private let palette = FloatingPanel(canKey: true)
     private var hotKey: HotKey?
+    private var lockKey: HotKey?
     private var started = false
 
     nonisolated static let chromiumBrowsers: Set<String> = [
@@ -69,6 +71,7 @@ final class AutofillController {
             MainActor.assumeIsolated { AutofillController.shared.attach(app) }
         }
         registerHotKey()
+        registerLockHotKey()
         if enabled, !trusted, !Prefs.d.bool(forKey: "axPrompted") {
             Prefs.d.set(true, forKey: "axPrompted")
             requestPermission()
@@ -97,6 +100,24 @@ final class AutofillController {
         ]
         guard let c = combos[Prefs.d.string(forKey: Prefs.hotkey) ?? ""] else { return }
         hotKey = HotKey(keyCode: c.0, modifiers: c.1) { AutofillController.shared.hotKeyPressed() }
+    }
+
+    /// A global shortcut that locks the vault from anywhere.
+    func registerLockHotKey() {
+        lockKey?.unregister()
+        lockKey = nil
+        let combos: [String: (UInt32, UInt32)] = [
+            "ctrlOptCmdL": (UInt32(kVK_ANSI_L), UInt32(controlKey | optionKey | cmdKey)),
+            "ctrlShiftCmdL": (UInt32(kVK_ANSI_L), UInt32(controlKey | shiftKey | cmdKey)),
+            "ctrlOptCmdBackslash": (UInt32(kVK_ANSI_Backslash), UInt32(controlKey | optionKey | cmdKey)),
+        ]
+        guard let c = combos[Prefs.d.string(forKey: Prefs.lockHotkey) ?? ""] else { return }
+        lockKey = HotKey(keyCode: c.0, modifiers: c.1) {
+            let m = AppModel.shared
+            guard m.phase == .unlocked else { return }
+            m.lock()
+            NSSound(named: "Pop")?.play()
+        }
     }
 
     private func detach() {
@@ -146,6 +167,7 @@ final class AutofillController {
             kind = .username
         }
         if requireLoginField, kind == .unknown { return nil }
+        if !Self.kindAllowed(kind) { return nil }
         let frame = AX.frame(el) ?? CGRect(x: NSScreen.main?.frame.midX ?? 400, y: NSScreen.main?.frame.midY ?? 400, width: 1, height: 1)
         let browser = AppIdentity.isVerifiedBrowser(app)
         let signed = browser || (!claimsBrowser && AppIdentity.isSigned(app))
@@ -222,8 +244,26 @@ final class AutofillController {
         return usable.first { FieldClassifier.classify(FieldHints(texts: [$0.name ?? ""])) == .pin }?.value
     }
 
+    func beginAgentFill() {
+        agentFills += 1
+        filling = true
+        suggestions.hide()
+        palette.hide()
+    }
+
+    func endAgentFill() {
+        agentFills = max(0, agentFills - 1)
+        guard agentFills == 0 else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            let s = AutofillController.shared
+            if s.agentFills == 0 { s.filling = false }
+        }
+    }
+
     func focusChanged() {
         guard !filling else { return }
+        // The vault search sits where the suggestions would; never draw them over it.
+        guard !palette.visible else { suggestions.hide(); return }
         guard enabled, Prefs.d.bool(forKey: Prefs.autofillSuggestions), let t = currentTarget() else {
             suggestions.hide(); target = nil; return
         }
@@ -334,13 +374,40 @@ final class AutofillController {
 
     // MARK: Filling
 
+    nonisolated static func kindAllowed(_ k: FieldKind) -> Bool {
+        if k.isCard { return Prefs.d.bool(forKey: Prefs.autofillCards) }
+        if k.isIdentity { return Prefs.d.bool(forKey: Prefs.autofillIdentities) }
+        return true
+    }
+
+    /// Passwords stay off plain HTTP pages when the user asks for that (local development hosts excepted).
+    nonisolated static func blockedAsInsecure(_ c: Cipher, url: String?) -> Bool {
+        guard Prefs.d.bool(forKey: Prefs.autofillBlockHTTP), c.type == .login, let url, url.lowercased().hasPrefix("http://"),
+              let host = URLMatcher.host(of: url) else { return false }
+        return !(host == "localhost" || host == "127.0.0.1" || host == "[::1]" || host.hasSuffix(".localhost"))
+    }
+
     func fill(_ c: Cipher, into t: FillTarget) {
         suggestions.hide()
         offerPanel.hide()
         let offer = offerAfterFill
         offerAfterFill = nil
         let m = AppModel.shared
-        guard c.needsReprompt && !m.repromptPassed.contains(c.id) else { performFill(c, t, offer: offer); return }
+        if Self.blockedAsInsecure(c, url: t.url) {
+            m.showToast("Not filled: \(t.contextLabel) isn't a secure (HTTPS) page")
+            return
+        }
+        if (c.type == .card && !Prefs.d.bool(forKey: Prefs.autofillCards)) || (c.type == .identity && !Prefs.d.bool(forKey: Prefs.autofillIdentities)) {
+            return
+        }
+        guard c.needsReprompt && !m.repromptPassed.contains(c.id) else {
+            if m.secretAuthDue(Prefs.authBeforeFill) {
+                Task { if await m.confirmSecretAccess(Prefs.authBeforeFill, "fill \(c.displayName)") { performFill(c, t, offer: offer) } }
+            } else {
+                performFill(c, t, offer: offer)
+            }
+            return
+        }
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.messageText = "Confirm master password"
@@ -355,6 +422,7 @@ final class AutofillController {
         Task {
             if await m.verifyMasterPassword(pw) {
                 m.repromptPassed.insert(c.id)
+                m.lastSecretAuth = Date()
                 performFill(c, t, offer: offer)
             } else {
                 m.showToast("Invalid master password")

@@ -59,6 +59,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             applyAppearance(Prefs.d.string(forKey: Prefs.appearance) ?? "system")
             AutofillController.shared.start()
             BackgroundMode.shared.start()
+            AgentServer.shared.start()
+            AgentBroker.shared.startMaintenance()
         }
     }
 
@@ -68,5 +70,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         MainActor.assumeIsolated { AppModel.shared.clearPendingClipboard() }
+        AgentServer.shared.stop()
     }
 }

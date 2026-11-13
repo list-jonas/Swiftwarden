@@ -14,7 +14,7 @@ struct MenuBarView: View {
                 VStack(spacing: 10) {
                     Image(systemName: "lock.fill").font(.title).foregroundStyle(.tint)
                     Text("Vault locked").font(.headline)
-                    if model.biometricEnabled {
+                    if model.touchIDUnlockAvailable {
                         Button { Task { _ = await model.unlockWithBiometrics() } } label: { Label("Unlock with Touch ID", systemImage: "touchid") }
                     }
                     Button("Open Swiftwarden") { open() }
@@ -22,6 +22,16 @@ struct MenuBarView: View {
                 .padding(20)
             case .loggedOut:
                 Button("Open Swiftwarden to log in") { open() }.padding(20)
+            }
+            if !AgentBroker.shared.sessions.isEmpty {
+                Divider()
+                HStack {
+                    Label(agentSummary, systemImage: "sparkles").font(.callout).lineLimit(1)
+                    Spacer()
+                    Button("End Access") { AgentBroker.shared.revokeAll() }
+                }
+                .buttonStyle(.borderless)
+                .padding(.horizontal, 10).padding(.vertical, 6)
             }
             Divider()
             HStack {
@@ -62,6 +72,11 @@ struct MenuBarView: View {
             .buttonStyle(.borderless)
             .padding(.horizontal, 10).padding(.vertical, 6)
         }
+    }
+
+    var agentSummary: String {
+        let s = AgentBroker.shared.sessions
+        return s.count == 1 ? "\(s[0].requester.title) has access" : "\(s.count) agents have access"
     }
 
     func open() {

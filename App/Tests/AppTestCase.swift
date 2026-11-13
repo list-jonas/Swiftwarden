@@ -29,10 +29,17 @@ class AppTestCase: XCTestCase {
         m.sidebar = .all
         m.errorMessage = nil
         for k in ["pinFailures", Prefs.defaultUriMatch, Prefs.timeoutAction, AutofillPolicy.scopeKey, AutofillPolicy.deniedKey,
-                  AutofillPolicy.allowedKey, AutofillPolicy.trustedKey] {
+                  AutofillPolicy.allowedKey, AutofillPolicy.trustedKey, Prefs.agentAccess, Prefs.agentFolder, Prefs.agentSessionHours,
+                  Prefs.agentAutoFolder, Prefs.agentAutoSignIn, Prefs.agentAutoRun, Prefs.agentAskBeforeSave, Prefs.agentShareSessions,
+                  Prefs.agentKeepOnLock, Prefs.agentRequireTouchID, Prefs.lockOnSleep, Prefs.lockOnScreenLock, Prefs.lockOnScreensaver,
+                  Prefs.lockOnUserSwitch, Prefs.lockOnWindowClose, Prefs.requireMasterDays, Prefs.lastMasterUnlock, Prefs.secretAuthMinutes,
+                  Prefs.authBeforeReveal, Prefs.authBeforeFill, Prefs.syncMinutes, Prefs.autofillTargets, Prefs.autofillCards,
+                  Prefs.autofillIdentities, Prefs.autofillBlockHTTP] {
             Prefs.d.removeObject(forKey: k)
         }
         SidebarLayout.shared.reset()
+        m.lastSecretAuth = nil
+        m.unlockNotice = nil
     }
 
     func item(_ id: String, _ name: String, type: CipherType = .login, user: String? = nil, pw: String? = nil, uri: String? = nil,

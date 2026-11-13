@@ -74,12 +74,30 @@ enum SecurityIssue: Hashable {
 
 struct Toast: Equatable { var text: String; var id = UUID() }
 
+enum LockTrigger: CaseIterable {
+    case sleep, screenLock, screensaver, userSwitch, windowClosed
+
+    var pref: String {
+        switch self {
+        case .sleep: Prefs.lockOnSleep
+        case .screenLock: Prefs.lockOnScreenLock
+        case .screensaver: Prefs.lockOnScreensaver
+        case .userSwitch: Prefs.lockOnUserSwitch
+        case .windowClosed: Prefs.lockOnWindowClose
+        }
+    }
+}
+
 @MainActor @Observable
 final class AppModel {
     static let shared = AppModel()
 
     var phase: Phase = .loggedOut {
-        didSet { if oldValue != phase { DispatchQueue.main.async { AutofillController.shared.focusChanged() } } }
+        didSet {
+            guard oldValue != phase else { return }
+            if oldValue == .unlocked { AgentBroker.shared.vaultLocked() }
+            DispatchQueue.main.async { AutofillController.shared.focusChanged() }
+        }
     }
     var account: StoredAccount?
     @ObservationIgnored var service: VaultService?
@@ -115,6 +133,7 @@ final class AppModel {
         didSet {
             guard windowVisible != oldValue else { return }
             if windowVisible { uiAlive = true; return }
+            lock(on: .windowClosed)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [self] in
                 guard !windowVisible else { return }
                 uiAlive = false
@@ -149,6 +168,8 @@ final class AppModel {
     @ObservationIgnored private var clipboardTask: Task<Void, Never>?
     @ObservationIgnored private var clipboardChange: Int?
     @ObservationIgnored private var timers: [Timer] = []
+    @ObservationIgnored var lastSecretAuth: Date?
+    @ObservationIgnored var lastAutoSync = Date()
     static let maxPinAttempts = 5
 
     init() {
@@ -162,6 +183,21 @@ final class AppModel {
     var email: String { account?.email ?? "" }
     var biometricEnabled: Bool { Prefs.d.bool(forKey: Prefs.biometricUnlock) && account.map { Keychain.get("bio.\($0.userId)") != nil } == true }
     var pinEnabled: Bool { account?.pinProtectedUserKey != nil || pinEphemeralKey != nil }
+    var touchIDUnlockAvailable: Bool { biometricEnabled && !masterPasswordDue }
+
+    /// Touch ID and PIN stop working once the master password hasn't been entered for the chosen number of days.
+    var masterPasswordDue: Bool {
+        let days = Prefs.d.integer(forKey: Prefs.requireMasterDays)
+        guard days > 0, let last = Prefs.d.object(forKey: Prefs.lastMasterUnlock) as? Date else { return false }
+        return Date().timeIntervalSince(last) >= Double(days) * 86400
+    }
+
+    var masterPasswordNotice: String {
+        let days = Prefs.d.integer(forKey: Prefs.requireMasterDays)
+        return "Enter your master password. You chose to require it every \(days == 1 ? "day" : "\(days) days")."
+    }
+
+    func noteMasterPassword() { Prefs.d.set(Date(), forKey: Prefs.lastMasterUnlock) }
 
     // MARK: Login
 
@@ -185,7 +221,8 @@ final class AppModel {
             throw APIError.twoFactorRequired(providers: p, info: i)
         }
         if let r = secrets.twoFactorRememberToken { Keychain.set(Data(r.utf8), for: rememberKey) }
-        Prefs.d.set(email, forKey: Prefs.lastEmail)
+        if Prefs.d.bool(forKey: Prefs.rememberEmail) { Prefs.d.set(email, forKey: Prefs.lastEmail) }
+        noteMasterPassword()
         let svc = VaultService(api: api, keys: KeyRing(userKey: secrets.userKey))
         let data = try await svc.fetchSync()
         let profile = try JSON.decoder.decode(SyncResponse.self, from: data).profile
@@ -217,6 +254,7 @@ final class AppModel {
         Store.save(account)
         persistTokens(api.tokens)
         wire(api)
+        noteMasterPassword()
         service = VaultService(api: api, keys: KeyRing(userKey: uk))
         try? data.write(to: Paths.syncCache, options: .atomic)
         await apply(data)
@@ -240,11 +278,13 @@ final class AppModel {
     func unlock(password: String) async throws {
         guard let a = account else { return }
         let uk = try await Task.detached { try VaultService.unlock(password: password, email: a.email, kdf: a.kdf, protectedUserKey: a.protectedUserKey) }.value
+        noteMasterPassword()
         await didUnlock(uk)
     }
 
     func unlockWithBiometrics() async -> Bool {
         guard let a = account, Prefs.d.bool(forKey: Prefs.biometricUnlock), let blob = Keychain.get("bio.\(a.userId)") else { return false }
+        guard !masterPasswordDue else { unlockNotice = masterPasswordNotice; return false }
         guard let ctx = await Biometrics.context("unlock your vault") else { return false }
         let raw: Data
         if BioKey.isLegacy(blob) {
@@ -272,6 +312,10 @@ final class AppModel {
 
     func unlock(pin: String) async throws {
         guard let a = account else { return }
+        guard !masterPasswordDue else {
+            unlockNotice = masterPasswordNotice
+            throw CryptoError.invalidKey
+        }
         let prot: String
         if let p = a.pinProtectedUserKey { prot = p }
         else if let e = pinEphemeralKey, let s = String(data: e, encoding: .utf8) { prot = s }
@@ -300,7 +344,26 @@ final class AppModel {
 
     func verifyMasterPassword(_ password: String) async -> Bool {
         guard let a = account else { return false }
-        return (try? await Task.detached { try VaultService.unlock(password: password, email: a.email, kdf: a.kdf, protectedUserKey: a.protectedUserKey) }.value) != nil
+        let ok = (try? await Task.detached { try VaultService.unlock(password: password, email: a.email, kdf: a.kdf, protectedUserKey: a.protectedUserKey) }.value) != nil
+        if ok { noteMasterPassword(); lastSecretAuth = Date() }
+        return ok
+    }
+
+    // MARK: Touch ID for passwords
+
+    /// Whether `action` (Prefs.authBeforeReveal or Prefs.authBeforeFill) needs Touch ID now.
+    func secretAuthDue(_ action: String) -> Bool {
+        let minutes = Prefs.d.integer(forKey: Prefs.secretAuthMinutes)
+        guard minutes != 0, Prefs.d.bool(forKey: action) else { return false }
+        if minutes > 0, let last = lastSecretAuth, Date().timeIntervalSince(last) < Double(minutes * 60) { return false }
+        return true
+    }
+
+    func confirmSecretAccess(_ action: String, _ reason: String) async -> Bool {
+        guard secretAuthDue(action) else { return true }
+        guard await Biometrics.confirmOwner(reason) else { return false }
+        lastSecretAuth = Date()
+        return true
     }
 
     private func didUnlock(_ uk: SymmetricCryptoKey) async {
@@ -330,6 +393,7 @@ final class AppModel {
         trimMemory()
         ciphers = []; folders = []; collections = []; organizations = []; sends = []; profile = nil
         searchIndex = [:]; health = HealthReport(); lastRevision = nil; draft = nil; selectedId = nil; repromptPassed = []
+        lastSecretAuth = nil
         generatorHistory = []
     }
 
@@ -340,6 +404,8 @@ final class AppModel {
         }
         try? FileManager.default.removeItem(at: Paths.syncCache)
         try? FileManager.default.removeItem(at: Paths.generatorHistory)
+        try? FileManager.default.removeItem(at: Paths.agentActivity)
+        Prefs.d.removeObject(forKey: Prefs.lastMasterUnlock)
         clearVault()
         pinEphemeralKey = nil
         account = nil
@@ -801,21 +867,46 @@ final class AppModel {
             MainActor.assumeIsolated { AppModel.shared.checkIdle() }
         }
         t.tolerance = 10
-        let s = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { _ in
-            MainActor.assumeIsolated { _ = Task { await AppModel.shared.syncIfChanged() } }
+        let s = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in
+            MainActor.assumeIsolated {
+                let m = AppModel.shared
+                guard m.autoSyncDue(Date()) else { return }
+                m.lastAutoSync = Date()
+                _ = Task { await m.syncIfChanged() }
+            }
         }
-        s.tolerance = 60
+        s.tolerance = 20
         timers = [t, s]
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
-            MainActor.assumeIsolated { _ = Task { await AppModel.shared.syncIfChanged() } }
+            MainActor.assumeIsolated {
+                guard Prefs.d.integer(forKey: Prefs.syncMinutes) > 0 else { return }
+                _ = Task { await AppModel.shared.syncIfChanged() }
+            }
         }
         let ws = NSWorkspace.shared.notificationCenter
         ws.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { _ in
-            MainActor.assumeIsolated { if Prefs.d.bool(forKey: Prefs.lockOnSleep) { AppModel.shared.lock() } }
+            MainActor.assumeIsolated { AppModel.shared.lock(on: .sleep) }
         }
-        DistributedNotificationCenter.default().addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { _ in
-            MainActor.assumeIsolated { if Prefs.d.bool(forKey: Prefs.lockOnScreenLock) { AppModel.shared.lock() } }
+        ws.addObserver(forName: NSWorkspace.sessionDidResignActiveNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { AppModel.shared.lock(on: .userSwitch) }
         }
+        let dn = DistributedNotificationCenter.default()
+        dn.addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { AppModel.shared.lock(on: .screenLock) }
+        }
+        dn.addObserver(forName: .init("com.apple.screensaver.didstart"), object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { AppModel.shared.lock(on: .screensaver) }
+        }
+    }
+
+    func lock(on trigger: LockTrigger) {
+        if Prefs.d.bool(forKey: trigger.pref) { lock() }
+    }
+
+    /// Background sync follows the chosen interval; 0 means only when unlocking or on request.
+    func autoSyncDue(_ now: Date) -> Bool {
+        let m = Prefs.d.integer(forKey: Prefs.syncMinutes)
+        return m > 0 && now.timeIntervalSince(lastAutoSync) >= Double(m * 60) - 5
     }
 
     private func checkIdle() {

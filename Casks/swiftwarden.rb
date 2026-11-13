@@ -15,6 +15,7 @@ cask "swiftwarden" do
   depends_on macos: :sequoia
 
   app "Swiftwarden.app"
+  binary "#{appdir}/Swiftwarden.app/Contents/Helpers/sw"
 
   postflight_steps do
     run "/usr/bin/xattr", args:           ["-dr", "com.apple.quarantine", "{{appdir}}/Swiftwarden.app"],

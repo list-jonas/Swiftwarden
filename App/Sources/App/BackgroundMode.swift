@@ -44,6 +44,7 @@ final class BackgroundMode {
     }
 
     private func update(_ closing: NSWindow?) {
+        CaptureGuard.applyAll()
         var wins = appWindows(excluding: closing)
         if Date() < hideUntil {
             wins.forEach { $0.close() }

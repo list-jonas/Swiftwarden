@@ -33,6 +33,7 @@ enum Paths {
     static var account: URL { support.appendingPathComponent("account.json") }
     static var syncCache: URL { support.appendingPathComponent("vault.json") }
     static var generatorHistory: URL { support.appendingPathComponent("generator-history") }
+    static var agentActivity: URL { support.appendingPathComponent("agent-activity") }
 }
 
 enum Store {
@@ -98,6 +99,12 @@ enum Biometrics {
 
     static func authenticate(_ reason: String) async -> Bool {
         await context(reason) != nil
+    }
+
+    /// Touch ID, or the Mac's login password where there is no Touch ID.
+    static func confirmOwner(_ reason: String) async -> Bool {
+        let c = LAContext()
+        return (try? await c.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)) == true
     }
 
     static func context(_ reason: String) async -> LAContext? {

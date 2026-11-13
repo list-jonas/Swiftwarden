@@ -12,6 +12,7 @@ struct SettingsView: View {
             SidebarSettings().tabItem { Label("Sidebar", systemImage: "sidebar.left") }.tag("sidebar")
             SecuritySettings().tabItem { Label("Security", systemImage: "lock") }.tag("security")
             AutofillSettings().tabItem { Label("Autofill", systemImage: "rectangle.and.pencil.and.ellipsis") }.tag("autofill")
+            AgentSettings().tabItem { Label("Agents", systemImage: "sparkles") }.tag("agents")
             AccountSettings().tabItem { Label("Account", systemImage: "person.crop.circle") }.tag("account")
         }
         .frame(width: 520)
@@ -25,6 +26,7 @@ struct GeneralSettings: View {
     @AppStorage(Prefs.clearClipboard) private var clear = 30
     @AppStorage(Prefs.appearance) private var appearance = "system"
     @AppStorage(Prefs.defaultUriMatch) private var match = 0
+    @AppStorage(Prefs.syncMinutes) private var syncMinutes = 5
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
 
     var body: some View {
@@ -46,9 +48,24 @@ struct GeneralSettings: View {
             Picker("Default URI match detection", selection: $match) {
                 ForEach(UriMatch.allCases.filter { $0 != .never }, id: \.self) { Text($0.label).tag($0.rawValue) }
             }
+            Picker("Sync automatically", selection: $syncMinutes) {
+                Text("Every 5 minutes").tag(5)
+                Text("Every 15 minutes").tag(15)
+                Text("Every hour").tag(60)
+                Text("Only when unlocking or on request").tag(0)
+            }
         }
         .formStyle(.grouped)
     }
+}
+
+/// A binding whose changes in the less strict direction need the owner's Touch ID or Mac password first,
+/// so someone at an unlocked Mac (or an agent controlling the screen) can't quietly weaken security settings.
+func ownerGuarded<T>(_ value: Binding<T>, relaxed: @escaping (T) -> Bool, _ why: String) -> Binding<T> {
+    Binding(get: { value.wrappedValue }, set: { v in
+        guard relaxed(v) else { value.wrappedValue = v; return }
+        Task { if await Biometrics.confirmOwner(why) { value.wrappedValue = v } }
+    })
 }
 
 func applyAppearance(_ v: String) {
@@ -63,20 +80,66 @@ struct SecuritySettings: View {
     @AppStorage(Prefs.lockOnScreenLock) private var onScreenLock = true
     @AppStorage(Prefs.biometricUnlock) private var bio = false
     @AppStorage(Prefs.pinRequireMasterOnRestart) private var pinRestart = false
+    @AppStorage(Prefs.lockOnScreensaver) private var onScreensaver = false
+    @AppStorage(Prefs.lockOnUserSwitch) private var onUserSwitch = true
+    @AppStorage(Prefs.lockOnWindowClose) private var onWindowClose = false
+    @AppStorage(Prefs.lockHotkey) private var lockHotkey = "none"
+    @AppStorage(Prefs.requireMasterDays) private var masterDays = 0
+    @AppStorage(Prefs.autoPromptBiometric) private var autoPrompt = true
+    @AppStorage(Prefs.secretAuthMinutes) private var secretAuth = 0
+    @AppStorage(Prefs.authBeforeReveal) private var authReveal = true
+    @AppStorage(Prefs.authBeforeFill) private var authFill = false
+    @AppStorage(Prefs.hideFromCapture) private var hideCapture = false
+    @AppStorage(Prefs.rememberEmail) private var rememberEmail = true
     @State private var pinSheet = false
     @State private var pin = ""
 
     var body: some View {
         Form {
             Section("Vault timeout") {
-                Picker("Lock after idle", selection: $timeout) {
-                    ForEach([1, 5, 15, 30, 60, 240], id: \.self) { Text($0 < 60 ? "\($0) minute\($0 == 1 ? "" : "s")" : "\($0 / 60) hour\($0 > 60 ? "s" : "")").tag($0) }
+                Picker("Lock after idle", selection: ownerGuarded($timeout, relaxed: { $0 == 0 || $0 > timeout && timeout != 0 }, "lock the vault less often")) {
+                    ForEach([1, 5, 15, 30, 60, 240, 480], id: \.self) { Text($0 < 60 ? "\($0) minute\($0 == 1 ? "" : "s")" : "\($0 / 60) hour\($0 > 60 ? "s" : "")").tag($0) }
                     Text("Never").tag(0)
                 }
                 Picker("Timeout action", selection: $action) { Text("Lock").tag("lock"); Text("Log out").tag("logout") }
                 Toggle("Lock when Mac sleeps", isOn: $onSleep)
                 Toggle("Lock when screen locks", isOn: $onScreenLock)
+                Toggle("Lock when screen saver starts", isOn: $onScreensaver)
+                Toggle("Lock when switching users", isOn: $onUserSwitch)
+                Toggle("Lock when the Swiftwarden window closes", isOn: $onWindowClose)
+                Picker("Lock shortcut", selection: $lockHotkey) {
+                    Text("None").tag("none")
+                    Text("⌃⌥⌘L").tag("ctrlOptCmdL")
+                    Text("⌃⇧⌘L").tag("ctrlShiftCmdL")
+                    Text("⌃⌥⌘\\").tag("ctrlOptCmdBackslash")
+                }
+                .onChange(of: lockHotkey) { AutofillController.shared.registerLockHotKey() }
                 Button("Lock Now") { model.lock() }.disabled(model.phase != .unlocked)
+            }
+            Section {
+                Picker("Ask for Touch ID", selection: ownerGuarded($secretAuth, relaxed: { v in
+                    v == 0 || (secretAuth == -1 && v > 0) || (secretAuth > 0 && v > secretAuth)
+                }, "ask for Touch ID less often")) {
+                    Text("Never").tag(0)
+                    Text("Every time").tag(-1)
+                    Text("At most every 5 minutes").tag(5)
+                    Text("At most every 15 minutes").tag(15)
+                }
+                if secretAuth != 0 {
+                    Toggle("Before showing or copying passwords", isOn: ownerGuarded($authReveal, relaxed: { !$0 }, "stop asking before showing passwords"))
+                        .padding(.leading, 16)
+                    Toggle("Before autofilling", isOn: ownerGuarded($authFill, relaxed: { !$0 }, "stop asking before autofilling"))
+                        .padding(.leading, 16)
+                }
+                Toggle("Hide Swiftwarden from screenshots and screen sharing", isOn: ownerGuarded($hideCapture, relaxed: { !$0 }, "show Swiftwarden in screenshots"))
+                    .onChange(of: hideCapture) { CaptureGuard.applyAll() }
+                Toggle("Remember email address", isOn: $rememberEmail)
+                    .onChange(of: rememberEmail) { _, on in if !on { Prefs.d.removeObject(forKey: Prefs.lastEmail) } }
+            } header: {
+                Text("Privacy")
+            } footer: {
+                Text("Touch ID falls back to your Mac password on Macs without it. Items with master password re-prompt always ask for the master password instead. Hiding from screen capture also keeps screen-reading AI agents from seeing Swiftwarden.")
+                    .font(.caption)
             }
             Section("Unlock options") {
                 Toggle("Unlock with Touch ID", isOn: Binding(get: { model.biometricEnabled }, set: { on in
@@ -89,6 +152,22 @@ struct SecuritySettings: View {
                 .disabled(model.phase != .unlocked)
                 if model.pinEnabled {
                     Text(pinRestart ? "Master password required after restart" : "PIN works after restart").font(.caption).foregroundStyle(.secondary)
+                }
+                Toggle("Ask for Touch ID when Swiftwarden opens", isOn: $autoPrompt).disabled(!model.biometricEnabled)
+                Picker("Require master password", selection: ownerGuarded($masterDays, relaxed: { v in v == 0 || (masterDays != 0 && v > masterDays) }, "require your master password less often")) {
+                    Text("Never").tag(0)
+                    Text("Every day").tag(1)
+                    Text("Every week").tag(7)
+                    Text("Every 2 weeks").tag(14)
+                    Text("Every 30 days").tag(30)
+                }
+                .onChange(of: masterDays) { _, d in
+                    if d > 0, Prefs.d.object(forKey: Prefs.lastMasterUnlock) == nil { model.noteMasterPassword() }
+                }
+                if masterDays > 0 {
+                    Text(model.masterPasswordDue ? "Touch ID and PIN are paused until you enter your master password."
+                         : "Touch ID and PIN keep working until it's been \(masterDays == 1 ? "a day" : "\(masterDays) days") since you last entered your master password.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
             if let fp = model.service?.fingerprintPhrase() {
@@ -127,6 +206,10 @@ struct AutofillSettings: View {
     @AppStorage(Prefs.autoSubmit) private var submit = false
     @AppStorage(Prefs.copyTotpAfterFill) private var copyTotp = true
     @AppStorage(Prefs.hotkey) private var hotkey = "cmdShiftL"
+    @AppStorage(Prefs.autofillTargets) private var targets = "all"
+    @AppStorage(Prefs.autofillCards) private var cards = true
+    @AppStorage(Prefs.autofillIdentities) private var identities = true
+    @AppStorage(Prefs.autofillBlockHTTP) private var blockHTTP = false
     @State private var trusted = AXIsProcessTrusted()
 
     var body: some View {
@@ -163,6 +246,9 @@ struct AutofillSettings: View {
             Toggle("Autofill in other apps", isOn: $enabled)
                 .onChange(of: enabled) { AutofillController.shared.attach(NSWorkspace.shared.frontmostApplication) }
             Toggle("Suggest logins when a password field is focused", isOn: $suggestions).disabled(!enabled)
+            Toggle("Fill cards", isOn: $cards).disabled(!enabled)
+            Toggle("Fill identities (names, addresses)", isOn: $identities).disabled(!enabled)
+            Toggle("Never fill passwords on unsecured (HTTP) pages", isOn: $blockHTTP).disabled(!enabled || targets == "apps")
             Picker("Quick fill shortcut", selection: $hotkey) {
                 Text("⇧⌘L").tag("cmdShiftL")
                 Text("⌥⌘L").tag("optCmdL")
@@ -201,6 +287,7 @@ struct AutofillSettings: View {
 }
 
 struct AutofillScopeSection: View {
+    @AppStorage(Prefs.autofillTargets) private var targets = "all"
     @State private var scope = AutofillPolicy.scope
     @State private var denied = AutofillPolicy.denied
     @State private var allowed = AutofillPolicy.allowed
@@ -209,7 +296,13 @@ struct AutofillScopeSection: View {
 
     var body: some View {
         Section {
-            Picker("Autofill in", selection: $scope) {
+            Picker("Fill in", selection: $targets) {
+                Text("Websites and apps").tag("all")
+                Text("Only apps").tag("apps")
+                Text("Only websites").tag("websites")
+            }
+            .onChange(of: targets) { AutofillController.shared.attach(NSWorkspace.shared.frontmostApplication) }
+            Picker("Apps and browsers", selection: $scope) {
                 ForEach(AutofillScope.allCases) { Text($0.title).tag($0) }
             }
             if scope != .all {
@@ -231,8 +324,9 @@ struct AutofillScopeSection: View {
         } header: {
             Text("Where to Autofill")
         } footer: {
-            Text(scope == .only ? "Suggestions and the quick fill shortcut only work in the apps and browsers listed here."
-                 : scope == .except ? "Swiftwarden never offers to fill in the apps listed here." : "Swiftwarden offers to fill in every app and trusted browser.")
+            Text((targets == "apps" ? "Websites are never filled. " : targets == "websites" ? "Only websites in trusted browsers are filled, never native apps. " : "")
+                 + (scope == .only ? "Suggestions and the quick fill shortcut only work in the apps and browsers listed here."
+                 : scope == .except ? "Swiftwarden never offers to fill in the apps listed here." : "Swiftwarden offers to fill in every app and trusted browser."))
                 .font(.caption)
         }
         .onChange(of: scope) { AutofillPolicy.scope = scope }

@@ -27,7 +27,7 @@ struct ItemDetailContainer: View {
             }
         }
         .sheet(item: $model.pendingReprompt) { p in
-            RepromptSheet { model.repromptPassed.insert(p.id); p.action() }
+            RepromptSheet { model.repromptPassed.insert(p.id); model.lastSecretAuth = Date(); p.action() }
         }
     }
 }
@@ -105,7 +105,7 @@ struct ItemDetailView: View {
 
     func copier(_ v: String?, _ label: String, secret: Bool = false) -> (() -> Bool) {
         {
-            if secret && cipher.needsReprompt && !model.repromptPassed.contains(cipher.id) {
+            if secret && model.needsConfirmation(cipher) {
                 model.withReprompt(cipher) { model.copy(v, label) }
                 return false
             }
@@ -287,7 +287,7 @@ struct SecretValue: View {
             } else {
                 Text(String(repeating: "•", count: min(max(text.count, 8), 24))).lineLimit(1)
             }
-            Button { model.withReprompt(cipher) { shown.toggle() } } label: { Image(systemName: shown ? "eye.slash" : "eye") }
+            Button { if shown { shown = false } else { model.withReprompt(cipher) { shown = true } } } label: { Image(systemName: shown ? "eye.slash" : "eye") }
                 .buttonStyle(.borderless)
         }
     }

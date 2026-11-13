@@ -11,11 +11,11 @@ final class KeyablePanel: NSPanel {
 final class FloatingPanel {
     private let panel: KeyablePanel
 
-    init(canKey: Bool) {
+    init(canKey: Bool, level: NSWindow.Level = .popUpMenu) {
         panel = KeyablePanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
         panel.keyable = canKey
         panel.isFloatingPanel = true
-        panel.level = .popUpMenu
+        panel.level = level
         panel.hidesOnDeactivate = false
         panel.backgroundColor = .clear
         panel.isOpaque = false
@@ -39,7 +39,21 @@ final class FloatingPanel {
         origin.x = min(max(origin.x, vis.minX + 4), vis.maxX - size.width - 4)
         origin.y = min(max(origin.y, vis.minY + 4), vis.maxY - size.height - 4)
         panel.setFrame(CGRect(origin: origin, size: size), display: true)
+        CaptureGuard.apply(panel)
         if key { panel.makeKeyAndOrderFront(nil) } else { panel.orderFrontRegardless() }
+    }
+
+    /// Near the top of the screen, resizing with its content.
+    func showCentered(_ view: some View) {
+        let host = NSHostingController(rootView: AnyView(view))
+        host.sizingOptions = [.preferredContentSize]
+        panel.contentViewController = host
+        let size = host.view.fittingSize
+        let vis = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame ?? .zero
+        let top = vis.maxY - vis.height * 0.12
+        panel.setFrame(CGRect(x: vis.midX - size.width / 2, y: top - size.height, width: size.width, height: size.height), display: true)
+        CaptureGuard.apply(panel)
+        panel.makeKeyAndOrderFront(nil)
     }
 
     func hide() { panel.orderOut(nil) }

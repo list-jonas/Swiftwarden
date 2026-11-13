@@ -22,6 +22,12 @@ targets:
       - App/Resources
     dependencies:
       - package: SwiftwardenCore
+      - target: sw
+        embed: true
+        codeSign: true
+        copy:
+          destination: wrapper
+          subpath: Contents/Helpers
     info:
       path: App/Info.plist
       properties:
@@ -65,6 +71,29 @@ targets:
       testTargets:
         - SwiftwardenTests
       gatherCoverageData: true
+  sw:
+    type: tool
+    platform: macOS
+    sources:
+      - CLI
+      - Core/Sources/SwiftwardenCore/Agent
+    settings:
+      base:
+        PRODUCT_NAME: sw
+        PRODUCT_BUNDLE_IDENTIFIER: com.listjonas.swiftwarden.sw
+        ENABLE_CODE_COVERAGE: NO
+        CLANG_COVERAGE_MAPPING: NO
+        ENABLE_HARDENED_RUNTIME: YES
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: "-"
+        SKIP_INSTALL: YES
+      configs:
+        Release:
+          DEPLOYMENT_POSTPROCESSING: YES
+          STRIP_INSTALLED_PRODUCT: YES
+          STRIP_STYLE: all
+          SWIFT_COMPILATION_MODE: wholemodule
+          DEBUG_INFORMATION_FORMAT: dwarf-with-dsym
   SwiftwardenTests:
     type: bundle.unit-test
     platform: macOS

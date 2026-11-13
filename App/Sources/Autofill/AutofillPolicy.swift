@@ -50,7 +50,21 @@ enum AutofillPolicy {
         set { Prefs.setCodable(trustedKey, newValue) }
     }
 
+    /// What autofill offers to fill: "all", "apps" (native apps only) or "websites" (browsers only).
+    static var targets: String { Prefs.d.string(forKey: Prefs.autofillTargets) ?? "all" }
+
+    /// Where autofill runs: the app scope and the apps-or-websites choice.
     static func allows(_ bundleId: String?) -> Bool {
+        guard allowsApp(bundleId) else { return false }
+        switch targets {
+        case "apps": return !isBrowser(bundleId)
+        case "websites": return isBrowser(bundleId)
+        default: return true
+        }
+    }
+
+    /// The app scope alone (agent sign-in has its own switch, so only this applies to it).
+    static func allowsApp(_ bundleId: String?) -> Bool {
         switch scope {
         case .all: return true
         case .except: return !denied.contains { $0.bundleId == bundleId }
