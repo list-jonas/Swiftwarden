@@ -43,12 +43,22 @@ final class FloatingPanel {
         if key { panel.makeKeyAndOrderFront(nil) } else { panel.orderFrontRegardless() }
     }
 
-    /// Near the top of the screen, resizing with its content.
+    /// Near the top of the screen, resizing with its content. The content keeps its ideal size and the panel follows it
+    /// one run loop later. Letting the hosting view size the window instead (`preferredContentSize`) recursed until the
+    /// stack overflowed when the content changed height while the panel came up (e.g. right after a Touch ID unlock).
     func showCentered(_ view: some View) {
-        let host = NSHostingController(rootView: AnyView(view))
-        host.sizingOptions = [.preferredContentSize]
-        panel.contentViewController = host
-        let size = host.view.fittingSize
+        let panel = panel
+        let fitted = view.fixedSize().onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+            DispatchQueue.main.async {
+                let f = panel.frame
+                guard panel.isVisible, abs(f.width - size.width) > 0.5 || abs(f.height - size.height) > 0.5 else { return }
+                panel.setFrame(CGRect(x: f.midX - size.width / 2, y: f.maxY - size.height, width: size.width, height: size.height), display: true)
+            }
+        }
+        let host = NSHostingView(rootView: AnyView(fitted))
+        host.sizingOptions = []
+        panel.contentView = host
+        let size = host.fittingSize
         let vis = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame ?? .zero
         let top = vis.maxY - vis.height * 0.12
         panel.setFrame(CGRect(x: vis.midX - size.width / 2, y: top - size.height, width: size.width, height: size.height), display: true)

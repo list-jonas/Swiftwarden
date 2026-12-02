@@ -45,7 +45,7 @@ enum AgentSignIn {
     nonisolated private static func perform(_ c: Cipher, website: String?, defaultMatch: UriMatch) -> Result<String, AgentError> {
         guard let page = pages().first(where: { pageMatches(c, page: $0.url, website: website, defaultMatch: defaultMatch) }) else {
             let sites = (c.login?.uris ?? []).compactMap { $0.uri.flatMap(URLMatcher.host(of:)) }
-            return .failure(AgentError("noPage", "No browser tab shows a sign-in page for \(sites.isEmpty ? c.displayName : sites.joined(separator: ", ")). Open the sign-in page so it is the active tab of a browser window, then call sign_in again."))
+            return .failure(AgentError("noPage", "No browser tab shows a sign-in page for \(sites.isEmpty ? c.displayName : sites.joined(separator: ", ")). Open the sign-in page so it is the active tab of a browser window, then call sign_in again. If you drive your own browser (Playwright, a headless or test browser, an in-app preview), Swiftwarden can't fill it: call get_login instead."))
         }
         guard isSecureEnough(c, page.url) else {
             return .failure(AgentError("insecure", "The page \(page.url) isn't served over HTTPS, so Swiftwarden won't fill the password there."))

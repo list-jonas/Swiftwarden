@@ -6,6 +6,7 @@ import Foundation
 enum RunCommand {
     static let usage = """
     Usage: sw run [--env NAME=sw://item/field]... [--env-file FILE]... [--] command [args...]
+           sw run (--domain DOMAIN | --id ITEM_ID) [--env NAME=field]... [--env-all] [--] command [args...]
 
     Starts the command with secrets from Swiftwarden in its environment. Swiftwarden asks you to
     approve with Touch ID first. Secrets that show up in the command's output are replaced with
@@ -15,7 +16,13 @@ enum RunCommand {
     totp, notes, url, or the name of a custom field. Use %2F for a slash in an item name.
     Environment variables and --env-file entries whose value is a reference are resolved too.
 
+    With --domain or --id, Swiftwarden picks a saved login (as `sw get` does) and --env NAME=field
+    maps its fields: username, password, totp, uri, notes, domain, credential_id. --env-all sets
+    SW_USERNAME, SW_PASSWORD, SW_TOTP, … for every field the login has.
+
     Examples:
+      sw run --domain db.example.com --env PGUSER=username --env PGPASSWORD=password -- psql
+      sw run --id 3f1c… --env-all -- ./deploy.sh
       sw run --env GITHUB_TOKEN=sw://GitHub/token -- gh release create v1.0
       NPM_TOKEN=sw://npm/password sw run -- npm publish
       sw run --env-file .env -- npm start
@@ -25,6 +32,8 @@ enum RunCommand {
         var refs: [String: String] = [:]
         var plain: [String: String] = [:]
         var command: [String] = []
+        var website: String?, itemId: String?, envAll = false
+        var fieldEnv: [String: String] = [:]
         var i = 0
         func assign(_ pair: String) {
             guard let eq = pair.firstIndex(of: "="), eq != pair.startIndex else { fail("--env expects NAME=VALUE, got \(pair)", code: 2) }
@@ -35,6 +44,13 @@ enum RunCommand {
             let a = args[i]
             if a == "--" { command = Array(args[(i + 1)...]); break }
             if a == "-h" || a == "--help" { print(usage); return 0 }
+            if a == "--env-all" { envAll = true; i += 1; continue }
+            if ["--domain", "--website", "--id", "--item"].contains(a) {
+                guard i + 1 < args.count else { fail("\(a) needs a value", code: 2) }
+                if a == "--id" || a == "--item" { itemId = args[i + 1] } else { website = args[i + 1] }
+                i += 2
+                continue
+            }
             if a == "--env" || a == "-e" || a == "--env-file" {
                 guard i + 1 < args.count else { fail("\(a) needs a value", code: 2) }
                 if a == "--env-file" {
@@ -52,6 +68,17 @@ enum RunCommand {
             break
         }
         guard !command.isEmpty else { fail("no command given\n\n\(usage)", code: 2) }
+        let byLogin = website != nil || itemId != nil
+        if website != nil, itemId != nil { fail("--domain and --id are mutually exclusive", code: 2) }
+        if envAll, !byLogin { fail("--env-all needs --domain or --id", code: 2) }
+        if byLogin {
+            // NAME=username etc. name a field of the login; other values stay plain.
+            for (k, v) in plain where AgentCredential.fields.contains(v.lowercased()) {
+                fieldEnv[k] = v.lowercased()
+                plain[k] = nil
+            }
+            if fieldEnv.isEmpty, !envAll { fail("give --env NAME=field or --env-all with --domain/--id", code: 2) }
+        }
         for (k, v) in ProcessInfo.processInfo.environment where SecretReference.isReference(v) && refs[k] == nil && plain[k] == nil {
             refs[k] = v
         }
@@ -62,6 +89,17 @@ enum RunCommand {
         for k in refs.keys { env[k] = nil }
         guard let program = locate(command[0], path: env["PATH"]) else { fail("\(command[0]): command not found", code: 127) }
         var secrets: [String] = []
+        if byLogin {
+            let cred = GetCommand.fetch(website: website, itemId: itemId, query: nil, purpose: nil, command: command)
+            var set: [String: String] = [:]
+            if envAll { for f in AgentCredential.fields { set["SW_" + f.uppercased()] = cred.value(f) } }
+            for (k, f) in fieldEnv {
+                guard let v = cred.value(f) else { fail("“\(cred.title)” has no \(f)") }
+                set[k] = v
+            }
+            for (k, v) in set { env[k] = v }
+            secrets += [cred.password, cred.totp].compactMap { $0 }
+        }
         if !refs.isEmpty {
             // The approval shows what will really run: the resolved program, the --env values and variables that inject code.
             var shown = plain

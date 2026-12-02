@@ -55,6 +55,7 @@ enum Prefs {
     static let agentShareSessions = "agentShareSessions"
     static let agentKeepOnLock = "agentKeepOnLock"
     static let agentRequireTouchID = "agentRequireTouchID"
+    static let agentAllowReveal = "agentAllowReveal"
 
     static func register() {
         UserDefaults.standard.register(defaults: [
@@ -66,7 +67,7 @@ enum Prefs {
             autoPromptBiometric: true, secretAuthMinutes: 0, authBeforeReveal: true, authBeforeFill: false, hideFromCapture: false,
             rememberEmail: true, syncMinutes: 5, autofillTargets: "all", autofillCards: true, autofillIdentities: true, autofillBlockHTTP: false,
             agentAccess: false, agentSessionHours: 8, agentAutoSignIn: true, agentAutoRun: false, agentAskBeforeSave: true,
-            agentShareSessions: false, agentKeepOnLock: false, agentRequireTouchID: true,
+            agentShareSessions: false, agentKeepOnLock: false, agentRequireTouchID: true, agentAllowReveal: true,
         ])
     }
 

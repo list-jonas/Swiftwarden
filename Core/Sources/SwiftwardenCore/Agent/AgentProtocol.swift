@@ -5,6 +5,8 @@ import Foundation
 /// as 4-byte big-endian length + JSON.
 public enum AgentOp: String, Codable, Sendable {
     case status, requestLogins, signIn, listApproved, endSession, resolve, save
+    /// Hand an approved login (username, password, current code) to the agent itself.
+    case getLogin
 }
 
 /// A new vault item an agent wants to save. Agents can only add items, never change or delete existing ones.
@@ -74,6 +76,41 @@ public struct AgentItem: Codable, Hashable, Sendable {
     }
 }
 
+/// A login handed to the agent by `get_login` / `sw get`, after the user approved it.
+public struct AgentCredential: Codable, Hashable, Sendable {
+    public var id: String
+    public var title: String
+    public var username: String?
+    public var password: String?
+    /// The current one-time code, not the TOTP secret.
+    public var totp: String?
+    public var uri: String?
+    public var notes: String?
+    public var domain: String?
+
+    public init(id: String, title: String, username: String?, password: String?, totp: String?, uri: String?, notes: String?, domain: String?) {
+        self.id = id; self.title = title; self.username = username; self.password = password; self.totp = totp
+        self.uri = uri; self.notes = notes; self.domain = domain
+    }
+
+    /// Value of a field as `sw get --field` and `sw run --env NAME=field` name it.
+    public func value(_ field: String) -> String? {
+        switch field.lowercased() {
+        case "username", "user": username
+        case "password", "pass": password
+        case "totp", "otp", "code": totp
+        case "uri", "url", "website": uri
+        case "notes", "note": notes
+        case "domain": domain
+        case "credential_id", "id": id
+        case "title", "name": title
+        default: nil
+        }
+    }
+
+    public static let fields = ["username", "password", "totp", "uri", "notes", "domain", "credential_id"]
+}
+
 public struct AgentStatus: Codable, Sendable, Equatable {
     public var enabled: Bool
     public var locked: Bool
@@ -98,9 +135,12 @@ public struct AgentResponse: Codable, Sendable {
     public var items: [AgentItem]?
     public var values: [String: String]?
     public var status: AgentStatus?
+    public var credentials: [AgentCredential]?
 
-    public init(error: AgentError? = nil, message: String? = nil, items: [AgentItem]? = nil, values: [String: String]? = nil, status: AgentStatus? = nil) {
+    public init(error: AgentError? = nil, message: String? = nil, items: [AgentItem]? = nil, values: [String: String]? = nil, status: AgentStatus? = nil,
+                credentials: [AgentCredential]? = nil) {
         self.error = error; self.message = message; self.items = items; self.values = values; self.status = status
+        self.credentials = credentials
     }
 
     public static func failure(_ code: String, _ message: String) -> AgentResponse { AgentResponse(error: AgentError(code, message)) }

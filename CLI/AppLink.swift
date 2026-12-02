@@ -25,6 +25,7 @@ final class AppLink {
     deinit { if fd >= 0 { close(fd) } }
 
     func call(_ r: AgentRequest, launch: Bool = true) throws -> AgentResponse {
+        let reused = fd >= 0
         if fd < 0 { try connect(launch: launch) }
         do {
             try AgentWire.send(r, fd: fd)
@@ -32,6 +33,8 @@ final class AppLink {
         } catch {}
         close(fd)
         fd = -1
+        // `sw mcp` keeps its connection between tool calls; after the app quits or restarts it is dead. Reconnect once.
+        if reused { return try call(r, launch: launch) }
         throw AgentWireError("Lost the connection to \(appName). If it was restarted or locked, try again.")
     }
 

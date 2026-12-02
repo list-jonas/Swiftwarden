@@ -84,6 +84,15 @@ Other MCP clients run the same command: `/Applications/Swiftwarden.app/Contents/
 
 **Signing in to websites.** The agent opens a sign-in page in your browser and calls `request_logins`. Swiftwarden shows who is asking, what for, and the matching logins. You approve with Touch ID. The agent then calls `sign_in`, and Swiftwarden fills the username, password and verification code into the page itself, submits it and checks that the page moved on. The agent only ever learns the title, username and website of the logins you approved.
 
+**Getting a login, like [Bitwarden Agent Access](https://github.com/bitwarden/agent-access).** For browsers the agent drives itself (Playwright, headless or test browsers, in-app previews), APIs and tools, the MCP tool `get_login` or `sw get` hands the approved login to the agent: username, password and the current verification code. You approve with Touch ID, and the approval lasts for that agent session. You can turn this off in Settings → Agents; `sign_in` and `sw run` keep working.
+
+```sh
+sw get --domain github.com                                   # {"credential":{"password":…,"totp":…,"username":…},"domain":"github.com","success":true}
+sw get --id <item id> --field password | docker login -u me --password-stdin
+sw run --domain db.example.com --env PGUSER=username --env PGPASSWORD=password -- psql
+sw run --domain example.com --env-all -- ./deploy.sh         # SW_USERNAME, SW_PASSWORD, SW_TOTP, …
+```
+
 **Secrets for commands.** `sw run` starts a command with secrets from your vault in its environment, after you approve:
 
 ```sh

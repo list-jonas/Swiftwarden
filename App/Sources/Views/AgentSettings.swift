@@ -13,6 +13,7 @@ struct AgentSettings: View {
     @AppStorage(Prefs.agentShareSessions) private var share = false
     @AppStorage(Prefs.agentKeepOnLock) private var keepOnLock = false
     @AppStorage(Prefs.agentRequireTouchID) private var touchID = true
+    @AppStorage(Prefs.agentAllowReveal) private var allowReveal = true
     @State private var trusted = AXIsProcessTrusted()
 
     private var broker: AgentBroker { .shared }
@@ -27,7 +28,7 @@ struct AgentSettings: View {
                         .font(.caption).foregroundStyle(.orange)
                 }
             } footer: {
-                Text("Agents ask and you approve each request with Touch ID. When an agent signs in to a website, Swiftwarden fills the password and verification code into the page itself, so the agent never sees them. Agents can also save keys and accounts they create, after you confirm; they can never change or delete existing items.")
+                Text("Agents ask and you approve each request with Touch ID. An agent can get an approved login itself (get_login, sw get), pass it to a command without seeing it (sw run), or have Swiftwarden fill it into your browser so it never sees the password (sign_in). Agents can also save keys and accounts they create, after you confirm; they can never change or delete existing items.")
                     .font(.caption)
             }
             Section {
@@ -35,6 +36,7 @@ struct AgentSettings: View {
                     Text("All items").tag("")
                     ForEach(model.folders) { Text($0.name ?? "Folder").tag($0.id) }
                 }
+                Toggle("Agents can get passwords they're approved for", isOn: ownerGuarded($allowReveal, relaxed: { $0 }, "let agents get passwords"))
                 Picker("Approvals last up to", selection: $hours) {
                     ForEach([1, 4, 8, 24], id: \.self) { Text("\($0) hour\($0 == 1 ? "" : "s")").tag($0) }
                     Text("3 days").tag(72)
@@ -54,7 +56,7 @@ struct AgentSettings: View {
                 if !autoFolder.isEmpty {
                     Toggle("To sign in to websites", isOn: ownerGuarded($autoSignIn, relaxed: { $0 }, "let agents sign in without asking"))
                         .padding(.leading, 16)
-                    Toggle("In commands (sw run)", isOn: ownerGuarded($autoRun, relaxed: { $0 }, "let commands get secrets without asking"))
+                    Toggle("In commands and get_login", isOn: ownerGuarded($autoRun, relaxed: { $0 }, "let commands get secrets without asking"))
                         .padding(.leading, 16)
                 }
                 Toggle("Ask before agents save new items", isOn: ownerGuarded($askSave, relaxed: { !$0 }, "let agents save items without asking"))
@@ -148,6 +150,7 @@ struct AgentSettings: View {
         var parts: [String] = []
         if !s.logins.isEmpty { parts.append("\(s.logins.count) login\(s.logins.count == 1 ? "" : "s")") }
         if !s.secrets.isEmpty { parts.append("\(s.secrets.count) secret\(s.secrets.count == 1 ? "" : "s")") }
+        if !s.revealed.isEmpty { parts.append("\(s.revealed.count) password\(s.revealed.count == 1 ? "" : "s")") }
         parts.append("until \(s.expires.formatted(date: .omitted, time: .shortened))")
         return parts.joined(separator: " · ")
     }

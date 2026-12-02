@@ -20,6 +20,8 @@ struct AgentSession: Identifiable {
     var logins: Set<String> = []
     /// `itemId/field` pairs `sw run` may hand out.
     var secrets: Set<String> = []
+    /// Item ids `get_login` / `sw get` may hand to the agent itself.
+    var revealed: Set<String> = []
     var lastUsed: Date
 }
 
@@ -53,6 +55,8 @@ struct RunPlan {
 struct ApprovalRequest: Identifiable {
     enum Kind {
         case logins(website: String?, query: String?)
+        /// The agent itself gets the username, password and code (`get_login`, `sw get`, `sw run --domain`).
+        case reveal(website: String?, query: String?, itemId: String?)
         case run(RunPlan)
         case save(Cipher, generated: Bool)
         /// Something the user already allowed is waiting for the vault to unlock.
@@ -97,6 +101,7 @@ final class AgentBroker {
     var askBeforeSave: Bool { Prefs.d.bool(forKey: Prefs.agentAskBeforeSave) }
     var shareSessions: Bool { Prefs.d.bool(forKey: Prefs.agentShareSessions) }
     var keepOnLock: Bool { Prefs.d.bool(forKey: Prefs.agentKeepOnLock) }
+    var allowReveal: Bool { Prefs.d.bool(forKey: Prefs.agentAllowReveal) }
     @ObservationIgnored var notify: (Requester, String) -> Void = { AgentApprovals.shared.notice($0, $1) }
 
     /// Items the user lets agents use without asking.
@@ -135,6 +140,7 @@ final class AgentBroker {
             return AgentResponse(message: "Access ended. Call request_logins again if you need a login later.")
         case .resolve: return await resolve(r, who, connection)
         case .save: return await save(r, who, connection)
+        case .getLogin: return await getLogin(r, who, connection)
         }
     }
 
@@ -248,6 +254,73 @@ final class AgentBroker {
         } catch {
             return .failure("failed", error.localizedDescription)
         }
+    }
+
+    /// Like Bitwarden Agent Access: the agent gets the login itself, for browsers it drives, APIs and commands.
+    /// Grants belong to the agent process (as for `sw run`), so the MCP server and `sw get` share them.
+    private func getLogin(_ r: AgentRequest, _ who: Requester, _ connection: UUID) async -> AgentResponse {
+        // `sw run --domain` hands the login to the command, not to the agent, like sw:// references.
+        guard allowReveal || r.command != nil else {
+            return .failure("disabled", "The user doesn't let agents see passwords. Use sign_in for websites in the user's browser, or `sw run` for commands.")
+        }
+        let website = r.website.flatMap(AutofillController.normalizedURL)
+        let query = Self.clean(r.query, max: 100)
+        let itemId = r.itemId.flatMap { $0.isEmpty ? nil : $0 }
+        guard website != nil || query != nil || itemId != nil else { return .failure("badRequest", "Give a website, an item_id or a query.") }
+        let place = website.flatMap(URLMatcher.host(of:)) ?? query ?? itemId ?? "a login"
+        let action = r.command == nil ? "Get login" : "Run"
+        let key = secretKey(who)
+        let existing = key.flatMap { k in sessions.first { $0.key == k } }
+        if model.phase != .unlocked, autoRun || (keepOnLock && existing != nil) { _ = await ensureUnlocked(who, connection) }
+        if model.phase == .unlocked {
+            let matches = revealCandidates(website: website, query: query, itemId: itemId)
+            if let c = matches.first(where: { existing?.revealed.contains($0.id) ?? false }) {
+                if let key { touch(key) }
+                record(who, action, place, "Allowed by session: " + c.displayName)
+                return credentialResponse([c], website: website)
+            }
+            if autoRun, let c = matches.first(where: isAutoApproved) {
+                record(who, action, place, "Allowed automatically: " + c.displayName)
+                notify(who, "got the login \(c.displayName)")
+                return credentialResponse([c], website: website)
+            }
+        }
+        let purpose = r.command.map { "Run: " + Self.commandLine($0) } ?? r.purpose
+        let decision = await approve(ApprovalRequest(kind: .reveal(website: website, query: query, itemId: itemId), requester: who,
+                                                     purpose: Self.clean(purpose, max: 300), connection: connection))
+        let ids: Set<String>
+        switch decision {
+        case .deny:
+            record(who, action, place, "Denied")
+            return .failure("denied", "The user denied access. Don't ask again unless the user tells you to.")
+        case let .once(s), let .session(s): ids = s
+        }
+        guard liveConnections.contains(connection) else { return .failure("closed", "The connection closed before the user answered.") }
+        let approved = ids.compactMap { model.cipher($0) }.filter(usableForSignIn).sorted { $0.displayName < $1.displayName }
+        guard !approved.isEmpty else { return .failure("denied", "The user approved no logins.") }
+        if case .session = decision, let key {
+            var s = session(key, who)
+            s.revealed.formUnion(approved.map(\.id))
+            store(s)
+        }
+        record(who, action, place, "Revealed " + names(Set(approved.map(\.id))))
+        return credentialResponse(approved, website: website)
+    }
+
+    func revealCandidates(website: String?, query: String?, itemId: String?) -> [Cipher] {
+        guard model.phase == .unlocked else { return [] }
+        let byId = itemId.flatMap { model.cipher($0) }.flatMap { usableForSignIn($0) ? [$0] : nil } ?? []
+        return byId + loginCandidates(website: website, query: query).filter { c in !byId.contains { $0.id == c.id } }
+    }
+
+    private func credentialResponse(_ items: [Cipher], website: String?) -> AgentResponse {
+        let creds = items.map { c in
+            let uri = (c.login?.uris ?? []).compactMap(\.uri).first { URLMatcher.host(of: $0) != nil }
+            return AgentCredential(id: c.id, title: c.displayName, username: c.login?.username, password: Self.value(c, field: "password"),
+                                   totp: Self.value(c, field: "totp"), uri: uri, notes: c.notes,
+                                   domain: website.flatMap(URLMatcher.host(of:)) ?? uri.flatMap(URLMatcher.host(of:)))
+        }
+        return AgentResponse(message: "The user approved these logins.", credentials: creds)
     }
 
     private func save(_ r: AgentRequest, _ who: Requester, _ connection: UUID) async -> AgentResponse {

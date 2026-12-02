@@ -1,7 +1,8 @@
 import Foundation
 
 /// `sw mcp`: a Model Context Protocol server on stdin/stdout. Its tools let an agent get signed in to websites
-/// with logins the user approves, without the password or one-time codes ever reaching the agent.
+/// with logins the user approves, either filled by Swiftwarden (the agent never sees the password) or handed
+/// to the agent itself (`get_login`, like Bitwarden Agent Access).
 final class MCPServer {
     private let link = AppLink()
     private let work = DispatchQueue(label: "sw.mcp.tools")
@@ -9,22 +10,41 @@ final class MCPServer {
     private let pending = DispatchGroup()
 
     static let instructions = """
-    Swiftwarden is the user's password manager. Use it when a website in a browser you control asks you to sign in, \
-    and to save credentials you create. Swiftwarden never sends you passwords or verification codes: it fills them into \
-    the page itself after the user approves. Don't read password fields back from the page.
-    Signing in:
-    1. Open the site's sign-in page so it is the active tab of a browser window (Safari, Chrome, Arc, Firefox, Edge, Brave and others).
-    2. Call request_logins with the sign-in page URL and a short, honest purpose. The user approves in Swiftwarden with Touch ID.
-    3. Call sign_in with an approved item_id. If the site then asks for a password or a verification code on a new page, call sign_in again.
-    4. Call end_session when you no longer need the logins.
+    Swiftwarden is the user's password manager. Use it whenever you need a login or secret, and to save credentials you create. \
+    The user approves each request with Touch ID; approvals last for your session.
+    Getting a login:
+    - get_login(website or item_id, purpose) returns username, password and the current verification code. Use it for \
+    browsers you drive yourself (Playwright, Puppeteer, headless or test browsers, in-app previews), APIs and anything else. \
+    Type the values into the page yourself and don't repeat them in your replies.
+    - For commands, prefer `sw run --domain <site> --env NAME=password -- <command>` (or `sw run --env NAME=sw://<item>/<field> -- …`), \
+    which puts the secret in the command's environment without it entering your context.
+    - Alternatively, in the user's own visible browser (Safari, Chrome, Arc, Firefox, Edge, Brave): open the sign-in page as the active tab, \
+    call request_logins, then sign_in with an approved item_id; Swiftwarden fills the form itself and you never see the password. \
+    If sign_in says no tab shows the sign-in page, use get_login instead.
+    Call end_session when you no longer need the logins.
     Saving: when you create an API key, token, test account or other credential, call save_item so it lands in the user's vault. \
     For new accounts, set generate_password and let Swiftwarden create the password, then fill the sign-up form with sign_in. \
     When a command prints a new secret, pipe it into `sw save --title "…"` instead of reading it yourself.
-    Never ask the user to type or paste a password into the chat. For command line secrets, run commands through \
-    `sw run --env NAME=sw://<item>/<field> -- <command>`.
+    Never ask the user to type or paste a password into the chat.
     """
 
     static let tools: [[String: Any]] = [
+        [
+            "name": "get_login",
+            "title": "Get login",
+            "description": "Get a saved login for a website: username, password, current verification code (TOTP), uri and notes. The user approves with Touch ID; approval lasts for this session, so later calls for the same login don't ask again. Use it to sign in with a browser you drive yourself, or for APIs and tools. For shell commands prefer `sw run --domain <site> --env NAME=password -- <command>`, which keeps the password out of your context.",
+            "inputSchema": [
+                "type": "object",
+                "properties": [
+                    "website": ["type": "string", "description": "URL or domain the login is for, e.g. https://github.com/login or github.com."],
+                    "item_id": ["type": "string", "description": "id of a specific vault item, e.g. from request_logins or save_item."],
+                    "query": ["type": "string", "description": "Search text when the login isn't saved for the website."],
+                    "purpose": ["type": "string", "description": "One short sentence the user will see about why you need it."],
+                ],
+                "required": ["purpose"],
+            ],
+            "annotations": ["readOnlyHint": true, "openWorldHint": false],
+        ],
         [
             "name": "request_logins",
             "title": "Request logins",
@@ -143,6 +163,9 @@ final class MCPServer {
             req = AgentRequest(op: .requestLogins, purpose: a["purpose"] as? String, website: a["website"] as? String, query: a["query"] as? String)
         case "sign_in":
             req = AgentRequest(op: .signIn, website: a["website"] as? String, itemId: a["item_id"] as? String)
+        case "get_login":
+            req = AgentRequest(op: .getLogin, purpose: a["purpose"] as? String, website: a["website"] as? String, query: a["query"] as? String,
+                               itemId: a["item_id"] as? String)
         case "list_approved_logins":
             req = AgentRequest(op: .listApproved)
         case "end_session":
@@ -158,7 +181,7 @@ final class MCPServer {
             return toolResult("Unknown tool \(name).", error: true)
         }
         do {
-            let resp = try link.call(req, launch: req.op == .requestLogins || req.op == .save)
+            let resp = try link.call(req, launch: [.requestLogins, .save, .getLogin].contains(req.op))
             if let e = resp.error { return toolResult(e.message, error: true) }
             var text = resp.message ?? ""
             if let items = resp.items {
@@ -167,6 +190,12 @@ final class MCPServer {
                 enc.keyEncodingStrategy = .convertToSnakeCase
                 let json = (try? enc.encode(items)).map { String(decoding: $0, as: UTF8.self) } ?? "[]"
                 text += (text.isEmpty ? "" : "\n") + (items.isEmpty ? "No approved logins." : json)
+            }
+            if let creds = resp.credentials {
+                let enc = JSONEncoder()
+                enc.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+                enc.keyEncodingStrategy = .convertToSnakeCase
+                text = (try? enc.encode(creds)).map { String(decoding: $0, as: UTF8.self) } ?? text
             }
             return toolResult(text.isEmpty ? "Done." : text, error: false)
         } catch {

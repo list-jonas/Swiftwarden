@@ -4,18 +4,21 @@ let usage = """
 sw: give AI agents and scripts access to Swiftwarden logins and secrets, with your approval.
 
 Usage:
-  sw run [options] -- command [args...]   Run a command with sw:// secrets in its environment
+  sw get --domain DOMAIN | --id ID          Get an approved login as JSON (username, password, current code)
+  sw run [options] -- command [args...]   Run a command with sw:// secrets or a login in its environment
   sw save --title TITLE [options]          Save a new item; the secret comes from standard input
   sw mcp                                   Start the MCP server for AI agents (stdin/stdout)
   sw status                                Show whether Swiftwarden is running, unlocked and accepting agents
 
 Add to Claude Code:  claude mcp add swiftwarden -- "\(Bundle.main.executableURL?.resolvingSymlinksInPath().path ?? "sw")" mcp
 
-Run `sw run --help` or `sw save --help` for details.
+Run `sw get --help`, `sw run --help` or `sw save --help` for details.
 """
 
 let args = Array(CommandLine.arguments.dropFirst())
 switch args.first {
+case "get", "connect":
+    exit(GetCommand.main(Array(args.dropFirst())))
 case "run":
     exit(RunCommand.main(Array(args.dropFirst())))
 case "save":

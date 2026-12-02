@@ -108,6 +108,7 @@ struct AgentApprovalView: View {
             } else {
                 switch request.kind {
                 case let .logins(website, q): logins(website: website, query: q)
+                case let .reveal(website, q, id): logins(website: website, query: q, itemId: id, reveal: true)
                 case let .run(plan): run(plan)
                 case let .save(c, generated): save(c, generated: generated)
                 case .unlock: EmptyView()
@@ -144,6 +145,9 @@ struct AgentApprovalView: View {
         case let .logins(website, query):
             if let h = website.flatMap(URLMatcher.host(of:)) { return "\(who) wants to sign in to \(h)" }
             return query.map { "\(who) wants to sign in with “\($0)”" } ?? "\(who) wants to sign in to a website"
+        case let .reveal(website, query, _):
+            if let h = website.flatMap(URLMatcher.host(of:)) { return "\(who) wants the password for \(h)" }
+            return query.map { "\(who) wants the password for “\($0)”" } ?? "\(who) wants a password"
         case .run: return "\(who) wants to run a command with secrets"
         case .save: return "\(who) wants to save a new item"
         case .unlock: return "\(who) is waiting for you to unlock Swiftwarden"
@@ -173,8 +177,8 @@ struct AgentApprovalView: View {
         }
     }
 
-    private func logins(website: String?, query q: String?) -> some View {
-        let candidates = broker.loginCandidates(website: website, query: q)
+    private func logins(website: String?, query q: String?, itemId: String? = nil, reveal: Bool = false) -> some View {
+        let candidates = reveal ? broker.revealCandidates(website: website, query: q, itemId: itemId) : broker.loginCandidates(website: website, query: q)
         let shown = candidates + added.filter { a in !candidates.contains { $0.id == a.id } }
         let results = query.isEmpty ? [] : broker.searchLogins(query).filter { r in !shown.contains { $0.id == r.id } }
         return VStack(alignment: .leading, spacing: 8) {
@@ -201,8 +205,13 @@ struct AgentApprovalView: View {
                 }
                 .buttonStyle(.plain)
             }
-            Text("\(who) sees only the title, username and websites of the logins you approve. Swiftwarden fills the password and verification codes into the matching site itself. Access ends with this agent session, when the vault locks, or after \(hoursText).")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if reveal {
+                Label("\(who) gets the username, password and current verification code of the logins you approve, and can use them anywhere. It may get them again without asking until this agent session ends, the vault locks, or after \(hoursText).", systemImage: "eye")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("\(who) sees only the title, username and websites of the logins you approve. Swiftwarden fills the password and verification codes into the matching site itself. Access ends with this agent session, when the vault locks, or after \(hoursText).")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
         }
         .disabled(busy)
     }
@@ -328,7 +337,7 @@ struct AgentApprovalView: View {
             switch request.kind {
             case .unlock:
                 EmptyView()
-            case .logins:
+            case .logins, .reveal:
                 Button { confirm(.session(selected)) } label: { Label("Approve", systemImage: touchID ? "touchid" : "checkmark") }
                     .keyboardShortcut(.defaultAction)
                     .disabled(busy || model.phase != .unlocked || selected.isEmpty)
@@ -359,9 +368,15 @@ struct AgentApprovalView: View {
             DispatchQueue.main.async { onDecide(.once([])) }
             return
         }
-        guard !preselected, model.phase == .unlocked, case let .logins(website, q) = request.kind else { return }
+        guard !preselected, model.phase == .unlocked else { return }
+        let first: Cipher?
+        switch request.kind {
+        case let .logins(website, q): first = broker.loginCandidates(website: website, query: q).first
+        case let .reveal(website, q, id): first = broker.revealCandidates(website: website, query: q, itemId: id).first
+        default: return
+        }
         preselected = true
-        if let first = broker.loginCandidates(website: website, query: q).first { selected = [first.id] }
+        if let first { selected = [first.id] }
     }
 
     private func unlockBio() {
@@ -395,6 +410,9 @@ struct AgentApprovalView: View {
         case .logins:
             let names = selected.compactMap { model.cipher($0)?.displayName }.sorted()
             return clip("let \(who) sign in with \(names.joined(separator: ", "))", 160)
+        case .reveal:
+            let names = selected.compactMap { model.cipher($0)?.displayName }.sorted()
+            return clip("give \(who) the password for \(names.joined(separator: ", "))", 160)
         case let .run(plan):
             let scope = if case .session = d { "this session" } else { "once" }
             let items = broker.resolveRefs(plan.refs).compactMap { $0.item?.displayName }
